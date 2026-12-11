@@ -1,5 +1,7 @@
 import { basename } from "node:path";
 
+import { put as clientBlobPut } from "@vercel/blob/client";
+
 import type {
   PublishLivingDocResult,
   PullLivingDocResult,
@@ -11,6 +13,7 @@ import type {
 import {
   defaultPublicBaseUrl,
   prepareArtifactUpload,
+  type DirectArtifactUploadPlan,
   type PreparedArtifactUpload,
   type PublishArtifactDecision,
   type PublishArtifactResult,
@@ -51,11 +54,42 @@ export interface RemotePublishOptions {
   keepPasswordFrom?: string;
 }
 
+export const defaultDirectBlobUploadThresholdBytes = 3_500_000;
+const directBlobMultipartThresholdBytes = 5 * 1024 * 1024;
+const directBlobUploadConcurrency = 4;
+
+export type DirectBlobPutFn = (
+  pathname: string,
+  body: Buffer | Blob,
+  options: {
+    access: "public";
+    contentType?: string;
+    token: string;
+    multipart?: boolean;
+  },
+) => Promise<{ url: string }>;
+
+export interface HttpArtifactApiClientOptions {
+  directUploadThresholdBytes?: number;
+  blobPut?: DirectBlobPutFn;
+}
+
 export class HttpArtifactApiClient implements ArtifactApiClient {
+  private readonly directUploadThresholdBytes: number;
+  private readonly blobPut: DirectBlobPutFn;
+
   constructor(
     private readonly publicBaseUrl: string = defaultPublicBaseUrl,
     private readonly fetchImpl: typeof fetch = fetch,
-  ) {}
+    clientOptions: HttpArtifactApiClientOptions = {},
+  ) {
+    this.directUploadThresholdBytes =
+      clientOptions.directUploadThresholdBytes ??
+      defaultDirectBlobUploadThresholdBytes;
+    this.blobPut =
+      clientOptions.blobPut ??
+      ((pathname, body, options) => clientBlobPut(pathname, body, options));
+  }
 
   async whoami(token: string): Promise<string> {
     const response = await this.request("/api/artifacts?action=whoami", token);
@@ -108,6 +142,13 @@ export class HttpArtifactApiClient implements ArtifactApiClient {
     const prepared = await prepareArtifactUpload(sourcePath, {
       entryPage: options.entryPage,
     });
+    const totalBytes = prepared.files.reduce(
+      (sum, file) => sum + file.body.byteLength,
+      0,
+    );
+    if (totalBytes > this.directUploadThresholdBytes) {
+      return this.publishViaDirectBlobUpload(token, prepared, options);
+    }
     const form = artifactUploadForm(prepared, options);
     const response = await this.request(
       "/api/artifacts?action=publish",
@@ -118,6 +159,86 @@ export class HttpArtifactApiClient implements ArtifactApiClient {
       },
     );
     const body = (await response.json()) as SerializedPublishResult;
+    return {
+      ...body,
+      revisionWindowExpiresAt: new Date(body.revisionWindowExpiresAt),
+    };
+  }
+
+  private async publishViaDirectBlobUpload(
+    token: string,
+    prepared: PreparedArtifactUpload,
+    options: RemotePublishOptions,
+  ): Promise<PublishArtifactResult & { excludedArtifactPaths?: string[] }> {
+    const planResponse = await this.request(
+      "/api/artifacts?action=upload-plan",
+      token,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          kind: prepared.kind,
+          localSourcePath: prepared.localSourcePath,
+          entryArtifactPath: prepared.entryArtifactPath,
+          files: prepared.files.map((file) => ({
+            artifactPath: file.artifactPath,
+            size: file.body.byteLength,
+            contentType: file.contentType,
+          })),
+          options,
+        }),
+      },
+    );
+    const plan = (await planResponse.json()) as DirectArtifactUploadPlan;
+
+    const fileByPath = new Map(
+      prepared.files.map((file) => [file.artifactPath, file]),
+    );
+    const uploadedFiles = await mapWithConcurrency(
+      plan.uploads,
+      directBlobUploadConcurrency,
+      async (planned) => {
+        const sourceFile = fileByPath.get(planned.artifactPath);
+        if (!sourceFile) {
+          throw new Error(
+            `Upload plan referenced unknown Artifact Path: ${planned.artifactPath}`,
+          );
+        }
+        const uploaded = await this.blobPut(planned.pathname, sourceFile.body, {
+          access: "public",
+          contentType: planned.contentType,
+          token: planned.clientToken,
+          multipart:
+            sourceFile.body.byteLength > directBlobMultipartThresholdBytes,
+        });
+        return {
+          artifactPath: planned.artifactPath,
+          locator: uploaded.url,
+          size: sourceFile.body.byteLength,
+          contentType: planned.contentType,
+        };
+      },
+    );
+
+    const commitResponse = await this.request(
+      "/api/artifacts?action=publish-uploaded",
+      token,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          opaqueId: plan.opaqueId,
+          manifestRef: plan.manifestRef,
+          kind: prepared.kind,
+          localSourcePath: prepared.localSourcePath,
+          entryArtifactPath: prepared.entryArtifactPath,
+          excludedArtifactPaths: prepared.excludedArtifactPaths,
+          files: uploadedFiles,
+          options,
+        }),
+      },
+    );
+    const body = (await commitResponse.json()) as SerializedPublishResult;
     return {
       ...body,
       revisionWindowExpiresAt: new Date(body.revisionWindowExpiresAt),
@@ -426,4 +547,26 @@ function deserializePublication(
     passwordHash: null,
     unlockTtlMs: publication.unlockTtlMs ?? null,
   };
+}
+
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  concurrency: number,
+  worker: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  const runners = Array.from(
+    { length: Math.min(concurrency, items.length) },
+    async () => {
+      while (true) {
+        const current = nextIndex;
+        nextIndex += 1;
+        if (current >= items.length) break;
+        results[current] = await worker(items[current]!);
+      }
+    },
+  );
+  await Promise.all(runners);
+  return results;
 }

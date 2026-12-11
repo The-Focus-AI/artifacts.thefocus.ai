@@ -1,5 +1,8 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 
+import { generateClientTokenFromReadWriteToken } from "@vercel/blob/client";
+import { metric } from "@vercel/functions";
+
 import {
   authenticatePublisherToken,
   createNeonPublisherTokenStore,
@@ -11,11 +14,17 @@ import {
 import { writeWebResponseToNodeResponse } from "../src/http.js";
 import {
   defaultPublicBaseUrl,
+  planDirectArtifactUpload,
+  publishDirectUploadedArtifact,
   publishUploadedArtifact,
   removePublication,
   setPublicationPassword,
+  type DirectArtifactUploadFileSpec,
+  type DirectUploadedArtifactFile,
   type PreparedArtifactUpload,
+  type PreparedArtifactUploadKind,
 } from "../src/publication.js";
+import type { RemotePublishOptions } from "../src/remote-api.js";
 import { InMemoryPublicationStateStore } from "../src/local-config.js";
 import { VercelBlobArtifactContentStore } from "../src/storage/artifact-content.js";
 import { createNeonPublicationMetadataStore } from "../src/storage/publication-metadata.js";
@@ -29,14 +38,27 @@ export default async function handler(
   await writeWebResponseToNodeResponse(webResponse, response);
 }
 
+export interface ArtifactsApiHandlerDependencies {
+  issueClientUploadToken?: (input: {
+    pathname: string;
+    size: number;
+    contentType: string;
+  }) => Promise<string>;
+}
+
 export async function handleArtifactsApiRequest(
   request: Request,
+  dependencies: ArtifactsApiHandlerDependencies = {},
 ): Promise<Response> {
+  const startedAt = performance.now();
+  let metricAction = "unknown";
   try {
     const url = new URL(request.url);
     const action =
       url.searchParams.get("action") ??
-      url.pathname.split("/").filter(Boolean).at(-1);
+      url.pathname.split("/").filter(Boolean).at(-1) ??
+      "unknown";
+    metricAction = normalizeMetricAction(action);
     const token = bearerToken(request);
     if (!token)
       return json({ error: "A valid Publisher Token is required" }, 401);
@@ -153,31 +175,126 @@ export async function handleArtifactsApiRequest(
       const { upload, options } = await uploadFromFormData(
         await request.formData(),
       );
-      return json(
-        await publishUploadedArtifact({
-          upload,
-          publisherEmail,
-          publicBaseUrl: options.publicBaseUrl ?? defaultPublicBaseUrl,
-          metadataStore,
-          contentStore,
-          stateStore,
-          forceNew: options.forceNew,
-          updatePublicationUrl: options.updatePublicationUrl,
-          title: options.title,
-          pwa: options.pwa,
-          password: options.password,
-          unlockFor: options.unlockFor,
-          keepPasswordFrom: options.keepPasswordFrom,
-        }),
+      const totalBytes = upload.files.reduce(
+        (sum, file) => sum + file.body.byteLength,
+        0,
       );
+      const published = await publishUploadedArtifact({
+        upload,
+        publisherEmail,
+        publicBaseUrl: options.publicBaseUrl ?? defaultPublicBaseUrl,
+        metadataStore,
+        contentStore,
+        stateStore,
+        forceNew: options.forceNew,
+        updatePublicationUrl: options.updatePublicationUrl,
+        title: options.title,
+        pwa: options.pwa,
+        password: options.password,
+        unlockFor: options.unlockFor,
+        keepPasswordFrom: options.keepPasswordFrom,
+      });
+      metric("artifacts.published", 1, {
+        mode: "inline",
+        kind: upload.kind,
+        outcome: "success",
+      });
+      metric("artifacts.publish_bytes", totalBytes, {
+        mode: "inline",
+        kind: upload.kind,
+      });
+      return json(published);
+    }
+
+    if (request.method === "POST" && action === "upload-plan") {
+      const body = (await request.json()) as {
+        kind: PreparedArtifactUploadKind;
+        localSourcePath: string;
+        entryArtifactPath: string;
+        files: DirectArtifactUploadFileSpec[];
+        options?: RemotePublishOptions;
+      };
+      const options = body.options ?? {};
+      const issueToken =
+        dependencies.issueClientUploadToken ?? defaultIssueClientUploadToken;
+      const plan = await planDirectArtifactUpload({
+        kind: body.kind,
+        localSourcePath: body.localSourcePath,
+        entryArtifactPath: body.entryArtifactPath,
+        files: body.files,
+        publisherEmail,
+        metadataStore,
+        forceNew: options.forceNew,
+        updatePublicationUrl: options.updatePublicationUrl,
+        pwa: options.pwa,
+        password: options.password,
+        unlockFor: options.unlockFor,
+        keepPasswordFrom: options.keepPasswordFrom,
+        issueClientUploadToken: issueToken,
+      });
+      return json(plan);
+    }
+
+    if (request.method === "POST" && action === "publish-uploaded") {
+      const body = (await request.json()) as {
+        opaqueId: string;
+        manifestRef: string;
+        kind: PreparedArtifactUploadKind;
+        localSourcePath: string;
+        entryArtifactPath: string;
+        excludedArtifactPaths?: string[];
+        files: DirectUploadedArtifactFile[];
+        options?: RemotePublishOptions;
+      };
+      const options = body.options ?? {};
+      const totalBytes = (body.files ?? []).reduce(
+        (sum, file) => sum + (file.size ?? 0),
+        0,
+      );
+      const published = await publishDirectUploadedArtifact({
+        opaqueId: body.opaqueId,
+        manifestRef: body.manifestRef,
+        kind: body.kind,
+        localSourcePath: body.localSourcePath,
+        entryArtifactPath: body.entryArtifactPath,
+        excludedArtifactPaths: body.excludedArtifactPaths,
+        files: body.files,
+        publisherEmail,
+        publicBaseUrl: options.publicBaseUrl ?? defaultPublicBaseUrl,
+        metadataStore,
+        contentStore,
+        stateStore,
+        forceNew: options.forceNew,
+        updatePublicationUrl: options.updatePublicationUrl,
+        title: options.title,
+        pwa: options.pwa,
+        password: options.password,
+        unlockFor: options.unlockFor,
+        keepPasswordFrom: options.keepPasswordFrom,
+      });
+      metric("artifacts.published", 1, {
+        mode: "direct_blob",
+        kind: body.kind,
+        outcome: "success",
+      });
+      metric("artifacts.publish_bytes", totalBytes, {
+        mode: "direct_blob",
+        kind: body.kind,
+      });
+      return json(published);
     }
 
     return json({ error: "Not found" }, 404);
   } catch (error) {
+    metric("artifacts.api_errors", 1, { action: metricAction });
     return json(
       { error: error instanceof Error ? error.message : String(error) },
       400,
     );
+  } finally {
+    metric("artifacts.api_duration_ms", performance.now() - startedAt, {
+      action: metricAction,
+    });
   }
 }
 
@@ -289,4 +406,35 @@ function isString(value: FormDataEntryValue): value is string {
 
 function isFile(value: FormDataEntryValue): value is File {
   return typeof value !== "string";
+}
+
+const knownMetricActions = new Set([
+  "whoami",
+  "list",
+  "tokens",
+  "token-create",
+  "token-revoke",
+  "remove",
+  "password",
+  "publish",
+  "upload-plan",
+  "publish-uploaded",
+]);
+
+function normalizeMetricAction(action: string): string {
+  return knownMetricActions.has(action) ? action : "other";
+}
+
+function defaultIssueClientUploadToken(input: {
+  pathname: string;
+  size: number;
+  contentType: string;
+}): Promise<string> {
+  return generateClientTokenFromReadWriteToken({
+    pathname: input.pathname,
+    maximumSizeInBytes: input.size,
+    allowedContentTypes: [input.contentType],
+    addRandomSuffix: false,
+    allowOverwrite: false,
+  });
 }

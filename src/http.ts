@@ -1,4 +1,7 @@
+import { once } from "node:events";
 import type { IncomingMessage, ServerResponse } from "node:http";
+
+import { metric } from "@vercel/functions";
 
 import {
   serveLivingDocViewRequest,
@@ -24,6 +27,30 @@ export async function writeWebResponseToNodeResponse(
     return;
   }
 
+  // Stream chunk-by-chunk on real Node ServerResponses so large video/media
+  // assets never buffer as a single arrayBuffer() inside the Function.
+  // Minimal unit-test stubs that only implement end(Buffer) fall back cleanly.
+  if (
+    typeof nodeResponse.write === "function" &&
+    typeof nodeResponse.on === "function"
+  ) {
+    const reader = webResponse.body.getReader();
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!nodeResponse.write(Buffer.from(value))) {
+          await once(nodeResponse, "drain");
+        }
+      }
+      nodeResponse.end();
+    } catch (error) {
+      await reader.cancel().catch(() => {});
+      throw error;
+    }
+    return;
+  }
+
   const body = Buffer.from(await webResponse.arrayBuffer());
   nodeResponse.end(body);
 }
@@ -33,21 +60,37 @@ export async function servePublicationNodeRequest(
   nodeResponse: ServerResponse,
   dependencies: Omit<ServePublicationInput, "request">,
 ): Promise<void> {
-  // The password gate reads the Cookie header and the posted form.
-  const body =
-    nodeRequest.method === "POST"
-      ? await readNodeRequestBody(nodeRequest)
-      : Buffer.alloc(0);
-  const request = new Request(publicationRequestUrl(nodeRequest), {
-    method: nodeRequest.method,
-    headers: nodeRequest.headers as HeadersInit,
-    body: body.length > 0 ? new Uint8Array(body) : undefined,
-  });
-  const response = await servePublicationRequest({
-    request,
-    ...dependencies,
-  });
-  await writeWebResponseToNodeResponse(response, nodeResponse);
+  const startedAt = performance.now();
+  const hasRange = Boolean(nodeRequest.headers.range);
+  try {
+    // The password gate reads the Cookie header and the posted form.
+    const body =
+      nodeRequest.method === "POST"
+        ? await readNodeRequestBody(nodeRequest)
+        : Buffer.alloc(0);
+    const request = new Request(publicationRequestUrl(nodeRequest), {
+      method: nodeRequest.method,
+      headers: nodeRequest.headers as HeadersInit,
+      body: body.length > 0 ? new Uint8Array(body) : undefined,
+    });
+    const response = await servePublicationRequest({
+      request,
+      ...dependencies,
+    });
+    await writeWebResponseToNodeResponse(response, nodeResponse);
+    metric("artifacts.publication_served", 1, {
+      status: String(response.status),
+      range: hasRange ? "true" : "false",
+    });
+  } finally {
+    metric(
+      "artifacts.publication_serve_duration_ms",
+      performance.now() - startedAt,
+      {
+        range: hasRange ? "true" : "false",
+      },
+    );
+  }
 }
 
 export async function serveLivingDocViewNodeRequest(

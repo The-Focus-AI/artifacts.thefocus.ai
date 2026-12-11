@@ -141,7 +141,7 @@ pnpm artifacts logout
 
 Packaging applies built-in safety rules before upload: obvious secret, dependency, cache, and hidden paths are excluded by default, except `.well-known/`; `.gitignore` is not read in v1; symlinks are rejected; and preflight fails before upload if any file exceeds 25 MB, total Artifact size exceeds 100 MB, or the Artifact has more than 1,000 files. Exclusion output is concise by default; add `--verbose` to print excluded paths.
 
-`ARTIFACTS_PUBLIC_BASE_URL` defaults to `https://artifacts.thefocus.ai`; set it only when publishing against a Vercel Preview or another host that serves this app. Published Artifacts are served by the Vercel rewrite from `/a/{opaque}` and nested `/a/{opaque}/{path}` URLs to the API functions with `Cache-Control: no-store` and `X-Robots-Tag: noindex, nofollow` headers.
+`ARTIFACTS_PUBLIC_BASE_URL` defaults to `https://artifacts.thefocus.ai`; set it only when publishing against a Vercel Preview or another host that serves this app. Bundles over 3.5 MB automatically switch to a two-phase upload (`upload-plan` → direct `@vercel/blob/client` `put` with multipart support → `publish-uploaded`) so multi-megabyte media directories up to 25 MB/file and 100 MB/total bypass the 4.5 MB Vercel Function request body limit. Published Artifacts are served by the Vercel rewrite from `/a/{opaque}` and nested `/a/{opaque}/{path}` URLs to the API functions with `Cache-Control: no-store` and `X-Robots-Tag: noindex, nofollow` headers, streaming non-HTML assets with HTTP `206 Partial Content` `Range` support for native browser `<video>` and `<audio>` scrubbing.
 
 ## Installable PWAs
 

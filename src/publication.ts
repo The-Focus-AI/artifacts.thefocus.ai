@@ -20,6 +20,7 @@ import {
   type PublicationStateStore,
 } from "./local-config.js";
 import {
+  artifactBlobPath,
   type ArtifactContentStore,
   VercelBlobArtifactContentStore,
 } from "./storage/artifact-content.js";
@@ -515,14 +516,110 @@ export async function servePublicationRequest({
     });
   }
 
-  const content = isDirectoryManifest(activeContent)
-    ? await readDirectoryArtifactContent(
-        route.artifactPath,
-        activeContent,
-        contentStore,
-      )
-    : route.artifactPath === "" ||
-        route.artifactPath === singleFileEntryArtifactPath
+  if (isDirectoryManifest(activeContent)) {
+    const manifest = parseDirectoryManifest(activeContent.body);
+    const resolvedArtifactPath = resolveDirectoryArtifactPath(
+      route.artifactPath,
+      manifest,
+    );
+    const fileEntry = resolvedArtifactPath
+      ? manifest.files[resolvedArtifactPath]
+      : undefined;
+    if (!resolvedArtifactPath || !fileEntry) {
+      return new Response("Not found", {
+        status: 404,
+        headers: notFoundHeaders,
+      });
+    }
+
+    const resolvedType = resolveServedContentType(
+      resolvedArtifactPath,
+      fileEntry.contentType,
+    );
+    const isHtmlEntry =
+      isEntryPagePath(route.artifactPath) && isHtmlContentType(resolvedType);
+
+    if (!isHtmlEntry && typeof contentStore.readStream === "function") {
+      const streamed = await contentStore.readStream(fileEntry.locator, {
+        range: request.headers.get("range"),
+        ifRange: request.headers.get("if-range"),
+      });
+      if (!streamed) {
+        return new Response("Not found", {
+          status: 404,
+          headers: notFoundHeaders,
+        });
+      }
+      const streamType = resolveServedContentType(
+        resolvedArtifactPath,
+        fileEntry.contentType,
+        streamed.contentType,
+      );
+      const streamHeaders = publicationSafetyHeaders(
+        { "content-type": streamType },
+        { pwa: route.pwa, artifactPath: route.artifactPath },
+      );
+      if (streamed.acceptRanges) {
+        streamHeaders.set("accept-ranges", streamed.acceptRanges);
+      }
+      if (streamed.contentRange) {
+        streamHeaders.set("content-range", streamed.contentRange);
+      }
+      if (streamed.contentLength) {
+        streamHeaders.set("content-length", streamed.contentLength);
+      }
+      if (streamed.etag) {
+        streamHeaders.set("etag", streamed.etag);
+      }
+      if (publication.passwordHash !== null) {
+        streamHeaders.set("cache-control", "no-store");
+      }
+      return new Response(request.method === "HEAD" ? null : streamed.body, {
+        status: streamed.status,
+        headers: streamHeaders,
+      });
+    }
+
+    const entryContent = await contentStore.read(fileEntry.locator);
+    if (!entryContent) {
+      return new Response("Not found", {
+        status: 404,
+        headers: notFoundHeaders,
+      });
+    }
+    const headers = publicationSafetyHeaders(
+      {
+        "content-type": resolveServedContentType(
+          resolvedArtifactPath,
+          fileEntry.contentType,
+          entryContent.contentType,
+        ),
+      },
+      { pwa: route.pwa, artifactPath: route.artifactPath },
+    );
+    if (publication.passwordHash !== null) {
+      headers.set("cache-control", "no-store");
+    }
+    const body = isHtmlEntry
+      ? Buffer.from(
+          injectOpenGraphTags(entryContent.body.toString("utf8"), {
+            title: publication.title,
+            ...openGraphCardForRequest(request.url),
+          }),
+        )
+      : entryContent.body;
+    return new Response(
+      request.method === "HEAD" ? null : new Uint8Array(body),
+      {
+        status: 200,
+        headers,
+      },
+    );
+  }
+
+  const content =
+    route.artifactPath === "" ||
+    route.artifactPath === singleFileEntryArtifactPath
       ? activeContent
       : null;
 
@@ -1193,6 +1290,469 @@ export async function publishUploadedArtifact(
     ...result,
     excludedArtifactPaths: input.upload.excludedArtifactPaths,
   };
+}
+
+export interface DirectArtifactUploadFileSpec {
+  artifactPath: string;
+  size: number;
+  contentType?: string;
+}
+
+export interface PlannedDirectArtifactUploadFile {
+  artifactPath: string;
+  pathname: string;
+  size: number;
+  contentType: string;
+  clientToken: string;
+}
+
+export interface DirectArtifactUploadPlan {
+  opaqueId: string;
+  manifestRef: string;
+  uploads: PlannedDirectArtifactUploadFile[];
+}
+
+export interface PlanDirectArtifactUploadInput {
+  kind: PreparedArtifactUploadKind;
+  localSourcePath: string;
+  entryArtifactPath: string;
+  files: DirectArtifactUploadFileSpec[];
+  publisherEmail: string;
+  metadataStore: PublicationMetadataStore;
+  forceNew?: boolean;
+  updatePublicationUrl?: string;
+  opaqueIdFactory?: () => string;
+  manifestRefFactory?: (body: Buffer) => string;
+  pwa?: boolean;
+  password?: string;
+  keepPasswordFrom?: string;
+  unlockFor?: string;
+  issueClientUploadToken: (input: {
+    pathname: string;
+    size: number;
+    contentType: string;
+  }) => Promise<string>;
+}
+
+export interface DirectUploadedArtifactFile {
+  artifactPath: string;
+  locator: string;
+  size: number;
+  contentType?: string;
+}
+
+export interface PublishDirectUploadedArtifactInput {
+  opaqueId: string;
+  manifestRef: string;
+  kind: PreparedArtifactUploadKind;
+  localSourcePath: string;
+  entryArtifactPath: string;
+  excludedArtifactPaths?: string[];
+  files: DirectUploadedArtifactFile[];
+  publisherEmail: string;
+  publicBaseUrl: string;
+  metadataStore: PublicationMetadataStore;
+  contentStore: ArtifactContentStore;
+  stateStore: PublicationStateStore;
+  forceNew?: boolean;
+  updatePublicationUrl?: string;
+  now?: () => Date;
+  title?: string;
+  pwa?: boolean;
+  password?: string;
+  keepPasswordFrom?: string;
+  unlockFor?: string;
+}
+
+function validateDirectUploadFileSpecs<
+  T extends { artifactPath: string; size: number; contentType?: string },
+>(
+  kind: PreparedArtifactUploadKind,
+  rawEntryArtifactPath: string,
+  rawFiles: T[],
+  pwa: boolean,
+): {
+  entryArtifactPath: string;
+  files: Array<T & { artifactPath: string; contentType: string }>;
+} {
+  if (!Array.isArray(rawFiles) || rawFiles.length === 0) {
+    throw new Error("Artifact upload requires at least one file.");
+  }
+
+  if (kind === "single-file") {
+    if (rawFiles.length !== 1) {
+      throw new Error(
+        "Single-file Artifact upload must contain exactly one file.",
+      );
+    }
+    if (pwa) {
+      throw new Error("PWA Publications require a directory Artifact.");
+    }
+    const only = rawFiles[0]!;
+    if (!Number.isInteger(only.size) || only.size < 0) {
+      throw new Error("Artifact file size must be a non-negative integer.");
+    }
+    assertFileWithinSingleFileLimit(only.size, singleFileEntryArtifactPath);
+    return {
+      entryArtifactPath: singleFileEntryArtifactPath,
+      files: [
+        {
+          ...only,
+          artifactPath: singleFileEntryArtifactPath,
+          contentType: "text/html; charset=utf-8",
+        },
+      ],
+    };
+  }
+
+  const entryArtifactPath = normalizeEntryPage(
+    rawEntryArtifactPath || "index.html",
+  );
+  if (!entryArtifactPath.endsWith(".html")) {
+    throw new Error("Directory Artifact Entry Page must be an HTML file.");
+  }
+
+  const seen = new Set<string>();
+  const normalized = rawFiles.map((file) => {
+    const artifactPath = normalizeInlineArtifactPath(file.artifactPath);
+    if (seen.has(artifactPath)) {
+      throw new Error(`Duplicate Artifact Path in upload: ${artifactPath}`);
+    }
+    seen.add(artifactPath);
+    if (!Number.isInteger(file.size) || file.size < 0) {
+      throw new Error(
+        `Artifact file ${artifactPath} size must be a non-negative integer.`,
+      );
+    }
+    assertFileWithinSingleFileLimit(file.size, artifactPath);
+    return {
+      ...file,
+      artifactPath,
+      contentType:
+        file.contentType && file.contentType !== "application/octet-stream"
+          ? file.contentType
+          : contentTypeForArtifactPath(artifactPath),
+    };
+  });
+
+  assertDirectoryArtifactWithinPreflightLimits(
+    normalized.map((file) => ({
+      absolutePath: file.artifactPath,
+      artifactPath: file.artifactPath,
+      size: file.size,
+    })),
+  );
+
+  if (!normalized.some((file) => file.artifactPath === entryArtifactPath)) {
+    throw new Error(
+      `Entry Page not found in directory Artifact: ${entryArtifactPath}`,
+    );
+  }
+
+  if (pwa) {
+    const paths = new Set(normalized.map((file) => file.artifactPath));
+    if (!paths.has("manifest.webmanifest") && !paths.has("manifest.json")) {
+      throw new Error(
+        "PWA publish requires a web app manifest at /manifest.webmanifest or /manifest.json.",
+      );
+    }
+    if (!paths.has("sw.js") && !paths.has("service-worker.js")) {
+      throw new Error(
+        "PWA publish requires a service worker at /sw.js or /service-worker.js.",
+      );
+    }
+  }
+
+  return { entryArtifactPath, files: normalized };
+}
+
+export async function planDirectArtifactUpload(
+  input: PlanDirectArtifactUploadInput,
+): Promise<DirectArtifactUploadPlan> {
+  let opaqueId: string;
+  let effectivePwa = input.pwa ?? false;
+
+  if (input.updatePublicationUrl) {
+    const targetId =
+      opaqueIdFromPublicationUrl(input.updatePublicationUrl) ?? "";
+    const existing = await input.metadataStore.getByOpaqueId(targetId);
+    if (!existing || existing.status !== "active") {
+      throw new Error(
+        "Publication URL cannot be updated because it is not active.",
+      );
+    }
+    effectivePwa = input.pwa === true || existing.pwa;
+    await passwordProtectionFields(input, {
+      pwa: effectivePwa,
+      hasPassword: existing.passwordHash !== null,
+    });
+    if (effectivePwa && !isDnsSafeOpaqueId(targetId)) {
+      throw new Error(
+        "This Publication's id cannot be a DNS label. Publish --new --pwa to create a PWA at a wildcard host.",
+      );
+    }
+    opaqueId = targetId;
+  } else {
+    const previousOpaqueId = input.forceNew
+      ? null
+      : earlierOpaqueIdFromUrl(input.keepPasswordFrom);
+    const found = previousOpaqueId
+      ? await input.metadataStore.getByOpaqueId(previousOpaqueId)
+      : null;
+    const previous =
+      found &&
+      found.passwordHash !== null &&
+      found.publisherEmail === input.publisherEmail &&
+      found.localSourcePath === input.localSourcePath
+        ? found
+        : null;
+    if (previous && effectivePwa) {
+      throw new Error(
+        "The earlier Publication of this Local Source has a password, and PWA Publications cannot have one. Publish with --new --pwa.",
+      );
+    }
+    await passwordProtectionFields(input, {
+      pwa: effectivePwa,
+      hasPassword: previous !== null,
+    });
+    opaqueId = input.opaqueIdFactory?.() ?? createOpaqueId();
+    if (effectivePwa && !isDnsSafeOpaqueId(opaqueId)) {
+      throw new Error(
+        "PWA publish requires a DNS-safe Publication id. Use --new --pwa to create a fresh PWA Publication.",
+      );
+    }
+  }
+
+  const { files } = validateDirectUploadFileSpecs(
+    input.kind,
+    input.entryArtifactPath,
+    input.files,
+    effectivePwa,
+  );
+
+  const manifestRef = (input.manifestRefFactory ?? createManifestRef)(
+    Buffer.from(
+      JSON.stringify({
+        opaqueId,
+        files: files.map((file) => [file.artifactPath, file.size]),
+      }),
+    ),
+  );
+
+  const uploads = await Promise.all(
+    files.map(async (file) => {
+      const pathname = artifactBlobPath(
+        opaqueId,
+        manifestRef,
+        file.artifactPath,
+      );
+      const clientToken = await input.issueClientUploadToken({
+        pathname,
+        size: file.size,
+        contentType: file.contentType,
+      });
+      return {
+        artifactPath: file.artifactPath,
+        pathname,
+        size: file.size,
+        contentType: file.contentType,
+        clientToken,
+      };
+    }),
+  );
+
+  return { opaqueId, manifestRef, uploads };
+}
+
+export async function publishDirectUploadedArtifact(
+  input: PublishDirectUploadedArtifactInput,
+): Promise<PublishArtifactResult & { excludedArtifactPaths: string[] }> {
+  if (!input.opaqueId || !/^[A-Za-z0-9_-]+$/.test(input.opaqueId)) {
+    throw new Error("A valid opaqueId is required.");
+  }
+  if (!input.manifestRef || !/^[A-Za-z0-9_-]+$/.test(input.manifestRef)) {
+    throw new Error("A valid manifestRef is required.");
+  }
+  if (input.updatePublicationUrl) {
+    const targetId = opaqueIdFromPublicationUrl(input.updatePublicationUrl);
+    if (targetId !== input.opaqueId) {
+      throw new Error(
+        "Direct upload opaqueId does not match updatePublicationUrl.",
+      );
+    }
+  }
+
+  const existingTarget = input.updatePublicationUrl
+    ? await input.metadataStore.getByOpaqueId(input.opaqueId)
+    : null;
+  const effectivePwa = input.pwa === true || Boolean(existingTarget?.pwa);
+
+  const { entryArtifactPath, files } = validateDirectUploadFileSpecs(
+    input.kind,
+    input.entryArtifactPath,
+    input.files,
+    effectivePwa,
+  );
+
+  for (const file of files) {
+    const expectedBlobPath = artifactBlobPath(
+      input.opaqueId,
+      input.manifestRef,
+      file.artifactPath,
+    );
+    assertMatchingDirectUploadLocator(file.locator, expectedBlobPath);
+  }
+
+  const now = input.now?.() ?? new Date();
+  const revisionWindowExpiresAt = addMinutes(now, 15);
+  const excludedArtifactPaths = input.excludedArtifactPaths ?? [];
+
+  const packaged = {
+    async writeForPublication(
+      publicationId: string,
+    ): Promise<PackagedArtifact> {
+      if (publicationId !== input.opaqueId) {
+        throw new Error(
+          "Direct upload commit target changed unexpectedly during publish.",
+        );
+      }
+      const entrySpec = files.find(
+        (file) => file.artifactPath === entryArtifactPath,
+      );
+      if (!entrySpec) {
+        throw new Error(
+          `Entry Page not found in directory Artifact: ${entryArtifactPath}`,
+        );
+      }
+      const entryContent = await input.contentStore.read(entrySpec.locator);
+      if (!entryContent) {
+        throw new Error(
+          `Uploaded Entry Page content was not found in storage: ${entryArtifactPath}`,
+        );
+      }
+
+      if (effectivePwa) {
+        const manifestSpec = files.find(
+          (file) =>
+            file.artifactPath === "manifest.webmanifest" ||
+            file.artifactPath === "manifest.json",
+        );
+        const manifestContent = manifestSpec
+          ? await input.contentStore.read(manifestSpec.locator)
+          : null;
+        assertPwaBundle(
+          files.map((file) => ({
+            artifactPath: file.artifactPath,
+            body:
+              file.artifactPath === manifestSpec?.artifactPath &&
+              manifestContent
+                ? manifestContent.body
+                : undefined,
+          })),
+        );
+      }
+
+      if (input.kind === "single-file") {
+        return {
+          manifestRef: input.manifestRef,
+          activeArtifactLocator: entrySpec.locator,
+          artifactPaths: [singleFileEntryArtifactPath],
+          excludedArtifactPaths,
+          derivedTitle: extractHtmlTitle(entryContent.body),
+        };
+      }
+
+      const manifest: DirectoryArtifactManifest = {
+        kind: directoryManifestKind,
+        entryArtifactPath,
+        files: {},
+      };
+      for (const file of files) {
+        manifest.files[file.artifactPath] = {
+          locator: file.locator,
+          contentType: file.contentType,
+        };
+      }
+      const manifestWritten = await input.contentStore.write({
+        publicationId,
+        manifestRef: input.manifestRef,
+        artifactPath: directoryManifestArtifactPath,
+        body: JSON.stringify(manifest),
+        contentType: directoryManifestContentType,
+      });
+      return {
+        manifestRef: input.manifestRef,
+        activeArtifactLocator: manifestWritten.url,
+        artifactPaths: Object.keys(manifest.files),
+        excludedArtifactPaths,
+        derivedTitle: extractHtmlTitle(entryContent.body),
+      };
+    },
+  };
+
+  const baseInput = {
+    sourcePath: input.localSourcePath,
+    publisherEmail: input.publisherEmail,
+    publicBaseUrl: input.publicBaseUrl,
+    metadataStore: input.metadataStore,
+    contentStore: input.contentStore,
+    stateStore: input.stateStore,
+    opaqueIdFactory: () => input.opaqueId,
+    forceNew: input.forceNew,
+    updatePublicationUrl: input.updatePublicationUrl,
+    title: input.title,
+    pwa: input.pwa,
+    password: input.password,
+    unlockFor: input.unlockFor,
+    keepPasswordFrom: input.keepPasswordFrom,
+  } satisfies PublishArtifactInput;
+
+  const result = input.updatePublicationUrl
+    ? await updateExistingPublication({
+        ...baseInput,
+        localSourcePath: input.localSourcePath,
+        opaqueId: input.opaqueId,
+        packaged,
+        revisionWindowExpiresAt,
+        decision: "explicit-update",
+      })
+    : await publishUploadedArtifactByState({
+        ...baseInput,
+        localSourcePath: input.localSourcePath,
+        packaged,
+        revisionWindowExpiresAt,
+        currentTime: now,
+      });
+
+  return {
+    ...result,
+    excludedArtifactPaths,
+  };
+}
+
+function assertMatchingDirectUploadLocator(
+  locator: string,
+  expectedBlobPath: string,
+): void {
+  if (locator === `memory://${expectedBlobPath}`) return;
+  let parsed: URL;
+  try {
+    parsed = new URL(locator);
+  } catch {
+    throw new Error(`Invalid uploaded Blob locator: ${locator}`);
+  }
+  const normalizedPathname = decodeURIComponent(parsed.pathname).replace(
+    /^\/+/,
+    "",
+  );
+  if (
+    (parsed.protocol !== "https:" && parsed.protocol !== "http:") ||
+    normalizedPathname !== expectedBlobPath
+  ) {
+    throw new Error(
+      `Uploaded Blob locator does not match planned path ${expectedBlobPath}.`,
+    );
+  }
 }
 
 export async function publishSingleFileArtifactFromEnvironment(
@@ -1902,22 +2462,26 @@ function toArtifactPath(path: string): string {
   return path.split(sep).join("/").replace(/^\.\//, "").replace(/^\/+/, "");
 }
 
-async function readDirectoryArtifactContent(
-  requestedArtifactPath: string,
-  manifestContent: { body: Buffer },
-  contentStore: ArtifactContentStore,
-): Promise<{ body: Buffer; contentType: string | null } | null> {
-  const manifest = JSON.parse(
-    manifestContent.body.toString("utf8"),
-  ) as DirectoryArtifactManifest;
-  const artifactPath = resolveDirectoryArtifactPath(
-    requestedArtifactPath,
-    manifest,
-  );
-  if (!artifactPath) return null;
-  const file = manifest.files[artifactPath];
-  if (!file) return null;
-  return contentStore.read(file.locator);
+function parseDirectoryManifest(body: Buffer): DirectoryArtifactManifest {
+  return JSON.parse(body.toString("utf8")) as DirectoryArtifactManifest;
+}
+
+function resolveServedContentType(
+  artifactPath: string,
+  manifestContentType?: string | null,
+  storedContentType?: string | null,
+): string {
+  const fromPath = contentTypeForArtifactPath(artifactPath);
+  if (
+    manifestContentType &&
+    manifestContentType !== "application/octet-stream"
+  ) {
+    return manifestContentType;
+  }
+  if (fromPath !== "application/octet-stream") {
+    return fromPath;
+  }
+  return storedContentType || manifestContentType || fromPath;
 }
 
 function resolveDirectoryArtifactPath(
@@ -1935,7 +2499,7 @@ function isDirectoryManifest(content: { contentType: string | null }): boolean {
   return content.contentType?.startsWith(directoryManifestContentType) ?? false;
 }
 
-function contentTypeForArtifactPath(artifactPath: string): string {
+export function contentTypeForArtifactPath(artifactPath: string): string {
   switch (extname(artifactPath).toLowerCase()) {
     case ".html":
     case ".htm":
@@ -1951,6 +2515,14 @@ function contentTypeForArtifactPath(artifactPath: string): string {
       return isPwaManifestArtifactPath(artifactPath)
         ? "application/manifest+json; charset=utf-8"
         : "application/json; charset=utf-8";
+    case ".txt":
+      return "text/plain; charset=utf-8";
+    case ".md":
+      return "text/markdown; charset=utf-8";
+    case ".csv":
+      return "text/csv; charset=utf-8";
+    case ".xml":
+      return "application/xml; charset=utf-8";
     case ".svg":
       return "image/svg+xml";
     case ".ico":
@@ -1964,6 +2536,47 @@ function contentTypeForArtifactPath(artifactPath: string): string {
       return "image/gif";
     case ".webp":
       return "image/webp";
+    case ".avif":
+      return "image/avif";
+    case ".mp4":
+    case ".m4v":
+      return "video/mp4";
+    case ".webm":
+      return "video/webm";
+    case ".mov":
+      return "video/quicktime";
+    case ".ogv":
+      return "video/ogg";
+    case ".mp3":
+      return "audio/mpeg";
+    case ".m4a":
+      return "audio/mp4";
+    case ".aac":
+      return "audio/aac";
+    case ".wav":
+      return "audio/wav";
+    case ".ogg":
+      return "audio/ogg";
+    case ".flac":
+      return "audio/flac";
+    case ".pdf":
+      return "application/pdf";
+    case ".woff2":
+      return "font/woff2";
+    case ".woff":
+      return "font/woff";
+    case ".ttf":
+      return "font/ttf";
+    case ".otf":
+      return "font/otf";
+    case ".wasm":
+      return "application/wasm";
+    case ".glb":
+      return "model/gltf-binary";
+    case ".gltf":
+      return "model/gltf+json";
+    case ".usdz":
+      return "model/vnd.usdz+zip";
     default:
       return "application/octet-stream";
   }
