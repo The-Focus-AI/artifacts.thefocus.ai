@@ -500,7 +500,7 @@ describe("two-phase direct-to-Blob CLI uploads for multi-megabyte bundles", () =
 
     const published = await client.publish(token, dir);
     expect(published.publicationUrl).toMatch(
-      /^https:\/\/artifacts\.thefocus\.ai\/a\/[A-Za-z0-9_-]+$/,
+      /^https:\/\/artifacts\.thefocus\.ai\/a\/[A-Za-z0-9_-]+\/$/,
     );
     expect(published.artifactPaths.sort()).toEqual([
       "index.html",
@@ -534,9 +534,12 @@ describe("two-phase direct-to-Blob CLI uploads for multi-megabyte bundles", () =
     expect(await homeRes.text()).toContain("3D Dancer Showcase");
 
     const rangeRes = await servePublicationRequest({
-      request: new Request(`${published.publicationUrl}/media/sbs.mp4`, {
-        headers: { range: "bytes=4-11" },
-      }),
+      request: new Request(
+        new URL("media/sbs.mp4", published.publicationUrl).toString(),
+        {
+          headers: { range: "bytes=4-11" },
+        },
+      ),
       metadataStore,
       contentStore,
     });

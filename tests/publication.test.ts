@@ -35,7 +35,7 @@ describe("single-file publish/view path", () => {
 
     expect(published.publicationUrlPath).toBe("/a/Ab3xY9kQ");
     expect(published.publicationUrl).toBe(
-      "https://artifacts.thefocus.ai/a/Ab3xY9kQ",
+      "https://artifacts.thefocus.ai/a/Ab3xY9kQ/",
     );
     await expect(
       metadataStore.getByOpaqueId("Ab3xY9kQ"),
@@ -59,7 +59,7 @@ describe("single-file publish/view path", () => {
     expect(html).toContain("<h1>Hello client</h1>");
     // The Entry Page carries a link-preview card for Slack and message apps.
     expect(html).toContain(
-      '<meta property="og:url" content="https://artifacts.thefocus.ai/a/Ab3xY9kQ" />',
+      '<meta property="og:url" content="https://artifacts.thefocus.ai/a/Ab3xY9kQ/" />',
     );
   });
 
@@ -143,7 +143,7 @@ describe("directory publish/view path", () => {
     });
 
     expect(published.publicationUrl).toBe(
-      "https://artifacts.thefocus.ai/a/Dir123",
+      "https://artifacts.thefocus.ai/a/Dir123/",
     );
     expect(published.entryArtifactPath).toBe("index.html");
     expect(published.artifactPaths.sort()).toEqual([

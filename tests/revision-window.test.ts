@@ -39,7 +39,7 @@ describe("Revision Window publishing decisions", () => {
 
     expect(first.decision).toBe("created");
     expect(first.publicationUrl).toBe(
-      "https://artifacts.thefocus.ai/a/SameUrl",
+      "https://artifacts.thefocus.ai/a/SameUrl/",
     );
     expect(first.revisionWindowExpiresAt.toISOString()).toBe(
       "2026-05-20T12:15:00.000Z",

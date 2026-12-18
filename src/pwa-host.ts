@@ -88,7 +88,11 @@ export function publicationShareUrl(
   const base = publicBaseUrl.endsWith("/")
     ? publicBaseUrl
     : `${publicBaseUrl}/`;
-  return new URL(input.publicationUrlPath.replace(/^\/+/, ""), base).toString();
+  const normalizedPath = input.publicationUrlPath.replace(/^\/+/, "");
+  const pathWithSlash = normalizedPath.endsWith("/")
+    ? normalizedPath
+    : `${normalizedPath}/`;
+  return new URL(pathWithSlash, base).toString();
 }
 
 export function isPwaServiceWorkerArtifactPath(artifactPath: string): boolean {
@@ -126,6 +130,18 @@ export function assertPwaBundle(
       "PWA publish requires at least one icon (manifest icons[] or an icon image in the bundle).",
     );
   }
+}
+
+export function publicationTrailingSlashRedirectUrl(
+  request: Request,
+): URL | null {
+  if (request.method !== "GET" && request.method !== "HEAD") return null;
+  const url = new URL(request.url);
+  if (isPwaWildcardHost(url.hostname)) return null;
+  if (!/^\/a\/[^/]+$/.test(url.pathname)) return null;
+  const destination = new URL(url.toString());
+  destination.pathname = `${url.pathname}/`;
+  return destination;
 }
 
 export function pwaMiddlewareRewriteUrl(request: Request): URL | null {

@@ -85,7 +85,7 @@ describe("PWA host routing", () => {
         publicationUrlPath: "/a/Ab3xY9kQ",
         pwa: false,
       }),
-    ).toBe("https://artifacts.thefocus.ai/a/Ab3xY9kQ");
+    ).toBe("https://artifacts.thefocus.ai/a/Ab3xY9kQ/");
   });
 
   it("rewrites wildcard-host requests to /api/pwa before static files", () => {
@@ -212,7 +212,7 @@ describe("PWA publish and serve", () => {
       opaqueIdFactory: () => "NotAPwa",
     });
     expect(published.publicationUrl).toBe(
-      "https://artifacts.thefocus.ai/a/NotAPwa",
+      "https://artifacts.thefocus.ai/a/NotAPwa/",
     );
 
     await expect(
