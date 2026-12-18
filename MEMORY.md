@@ -41,7 +41,7 @@ host
 ## Auth Requirements
 
 - Artifacts API (required): Publish, list, and remove artifacts [secret refs: THEFOCUS_ARTIFACTS_TOKEN | tools: pnpm]
-  note: Token must be issued to an email ending with @thefocus.ai
+  note: Token must be issued to an email ending with @thefocus.ai or @upperhandai.com
 - Vercel Blob (optional): Storage backend for artifact contents [secret refs: BLOB_READ_WRITE_TOKEN]
   note: Only needed for local server development
 - Neon Postgres (optional): Database for publication metadata [secret refs: DATABASE_URL]

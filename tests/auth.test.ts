@@ -42,15 +42,36 @@ describe("Publisher Token authentication", () => {
     );
   });
 
-  it("rejects non-TheFocus and subdomain emails without creating a token", async () => {
+  it("issues a token for exact @upperhandai.com emails", async () => {
     const store = new InMemoryPublisherTokenStore();
 
     await expect(
-      issuePublisherToken({ email: "person@example.com", store }),
-    ).rejects.toThrow("@thefocus.ai");
+      issuePublisherToken({ email: " Publisher@UpperhandAI.com ", store }),
+    ).resolves.toMatchObject({ publisherEmail: "publisher@upperhandai.com" });
+  });
+
+  it.each([
+    "person@example.com",
+    "person@team.thefocus.ai",
+    "person@team.upperhandai.com",
+    "person@notupperhandai.com",
+    "person@upperhandai.com.example.com",
+    "person@upperhandai-com",
+    "person@upperhandaiXcom",
+    "person@upperhand.ai",
+    "person@example.com@upperhandai.com",
+    "person@example.com\n@upperhandai.com",
+    "person@upperhandai.com\nexample.com",
+    "@upperhandai.com",
+  ])("rejects %j without creating a token", async (email) => {
+    const store = new InMemoryPublisherTokenStore();
+
     await expect(
-      issuePublisherToken({ email: "person@team.thefocus.ai", store }),
-    ).rejects.toThrow("@thefocus.ai");
+      issuePublisherToken({ email, store, tokenFactory: () => "tfai_pub_no" }),
+    ).rejects.toThrow("@thefocus.ai or @upperhandai.com");
+    await expect(
+      store.getByTokenHash(hashPublisherToken("tfai_pub_no")),
+    ).resolves.toBeNull();
   });
 
   it("validates tokens and updates last-used state", async () => {

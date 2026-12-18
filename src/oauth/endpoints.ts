@@ -138,7 +138,7 @@ export async function handleAuthorize(
   if (!isTheFocusPublisherEmail(input.publisherEmail)) {
     return errorPage(
       403,
-      "Publishing is limited to verified email addresses ending exactly in @thefocus.ai.",
+      "Publishing is limited to verified email addresses ending exactly in @thefocus.ai or @upperhandai.com.",
     );
   }
 

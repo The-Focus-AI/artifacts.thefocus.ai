@@ -56,7 +56,7 @@ Publisher authentication uses Clerk for browser-based login with an automatic to
 1. `npx @the-focus-ai/artifacts login` starts a localhost HTTP server on a random port and opens the browser to `/login?port=N`.
 2. `api/login.ts` (Vercel function) redirects to Clerk's hosted sign-in page.
 3. After Clerk auth, the user is redirected back to `api/login.ts` with a session token.
-4. The server verifies the session via `@clerk/backend`, checks the email ends in `@thefocus.ai`:
+4. The server verifies the session via `@clerk/backend`, checks the email ends in `@thefocus.ai` or `@upperhandai.com`:
    - Valid: issues a Publisher Token (stored hashed server-side in Neon), redirects browser to `http://localhost:N/callback?token=...`
    - Invalid: redirects to `http://localhost:N/callback?error=...` or shows an error page
 5. The CLI receives the token on its localhost server, stores it under `~/.config/thefocus-artifacts/config.json`, and prints success.
