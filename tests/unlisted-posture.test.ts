@@ -90,6 +90,8 @@ describe("agent readiness discovery resources", () => {
     expect(skill).toContain("name: artifacts");
     expect(skill).toContain("npx @the-focus-ai/artifacts publish");
     expect(skill).toContain("doc publish");
+    expect(skill).toContain("https://artifacts.thefocus.ai/a/{id}/");
+    expect(skill).toContain("trailing slash");
     expect(hosted).toBe(skill);
     expect(wellKnown).toBe(skill);
     expect(index.skills).toContainEqual({

@@ -2,7 +2,7 @@
 
 > Dynamic publishing skill for AI agents that create HTML files, reports, prototypes, mockups, and static bundles that need a shareable client-facing URL.
 
-Artifacts turns local agent output into an unlisted Publication URL. A verified TheFocus.AI Publisher can publish one HTML file or one directory with an Entry Page, then share the resulting `/a/{id}` URL with a human reviewer. The service is intentionally CLI-first: agents should use the npm package, not a dashboard.
+Artifacts turns local agent output into an unlisted Publication URL. A verified TheFocus.AI Publisher can publish one HTML file or one directory with an Entry Page, then share the resulting `/a/{id}/` URL with a human reviewer. The service is intentionally CLI-first: agents should use the npm package, not a dashboard.
 
 ## Install the skill
 
@@ -30,7 +30,7 @@ If local skill text and live docs disagree, prefer this `llms.txt`, live CLI out
    cat report.html | npx @the-focus-ai/artifacts publish - --open
    ```
 
-3. Return the printed Publication URL to the user.
+3. Return the printed Publication URL to the user — always include a trailing slash on `/a/{id}/` URLs (append `/` if omitted) so relative images, styles, and scripts in directory bundles load properly.
 4. Use `--title "Report Name"` on publish to set a human-readable title (shown by `npx @the-focus-ai/artifacts list`).
 5. During the rolling Revision Window, rerun the same publish command to update the same URL for quick fixes.
 6. To publish an **installable PWA**, use a directory bundle (not a single HTML file) and `--pwa`. Do not put a PWA under `/a/{id}/`.

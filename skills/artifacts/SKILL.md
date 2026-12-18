@@ -15,7 +15,7 @@ description: >
 Skill version: 1.5.1
 
 Artifacts turns local agent output into an unlisted Publication URL at
-`https://artifacts.thefocus.ai/a/{id}`, an installable PWA at
+`https://artifacts.thefocus.ai/a/{id}/`, an installable PWA at
 `https://{id}.artifacts.thefocus.ai/`, or a Living Doc review loop at
 `/d/{id}` (view) and `/r/{id}` (review).
 
@@ -85,7 +85,7 @@ npx @the-focus-ai/artifacts publish ./dist --open
 cat report.html | npx @the-focus-ai/artifacts publish - --open
 ```
 
-Always return the printed Publication URL to the user.
+Always return the Publication URL to the user **with a trailing slash** (e.g. `https://artifacts.thefocus.ai/a/{id}/`, appending `/` if the CLI prints it without one). Relative images, fonts, styles, scripts, and videos (`./assets/...`) in directory bundles fail to load without the trailing slash.
 
 Give the Entry Page a `<title>` and a `<meta name="description" content="...">`. Slack, iMessage and similar apps show them as the link card when the Publication URL is pasted (`--title` overrides the page title). If the page already sets `og:title`, the server leaves its tags alone.
 
@@ -187,6 +187,6 @@ Two differences when going through MCP, because that endpoint cannot read the lo
 
 ## What to tell the user
 
-- Share the Publication URL or Living Doc Review Link from the current CLI run.
+- Share the Publication URL (always ending with a trailing slash on `/a/{id}/` URLs so relative images and assets load properly) or Living Doc Review Link from the current CLI run.
 - For Living Docs, explain that the Review Link lets them edit and comment without logging in.
 - Do not invent URLs. Only say a Publication needs a password when you set one in this run.
