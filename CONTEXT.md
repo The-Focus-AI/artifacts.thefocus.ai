@@ -33,7 +33,7 @@ The state of a browser after a viewer enters the correct Publication Password. A
 _Avoid_: Session, login, sign-in
 
 **Publisher**:
-A verified TheFocus.AI team member who can create and update Publications.
+A verified TheFocus.AI or UpperHand team member who can create and update Publications.
 _Avoid_: User, admin, owner
 
 **Publisher Token**:

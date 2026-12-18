@@ -65,7 +65,7 @@ export interface IssuePublisherTokenResult {
 export class InvalidPublisherEmailError extends Error {
   constructor(email: string) {
     super(
-      `Publishing is limited to verified email addresses ending exactly in @thefocus.ai: ${email}`,
+      `Publishing is limited to verified email addresses ending exactly in @thefocus.ai or @upperhandai.com: ${email}`,
     );
     this.name = "InvalidPublisherEmailError";
   }
@@ -331,8 +331,11 @@ export function normalizePublisherEmail(email: string): string {
   return normalized;
 }
 
+/** TheFocus.AI and UpperHand team emails. Subdomains do not match. */
 export function isTheFocusPublisherEmail(email: string): boolean {
-  return /^[^@\s]+@thefocus\.ai$/.test(email.trim().toLowerCase());
+  return /^[^@\s]+@(?:thefocus\.ai|upperhandai\.com)$/.test(
+    email.trim().toLowerCase(),
+  );
 }
 
 export function createPublisherToken(kind: PublisherTokenKind = "cli"): string {

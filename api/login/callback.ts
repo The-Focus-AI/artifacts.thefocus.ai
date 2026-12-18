@@ -56,7 +56,7 @@ export async function handleLoginCallback(
 
   if (!isTheFocusPublisherEmail(email)) {
     const message =
-      "Publishing is limited to verified email addresses ending exactly in @thefocus.ai.";
+      "Publishing is limited to verified email addresses ending exactly in @thefocus.ai or @upperhandai.com.";
 
     if (port) {
       redirect(

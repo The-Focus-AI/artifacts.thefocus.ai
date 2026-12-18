@@ -96,6 +96,25 @@ describe("/login/callback route", () => {
     });
   });
 
+  it("issues a token for a valid @upperhandai.com email", async () => {
+    const req = createTestRequest("/login/callback?port=12345");
+    const res = createTestResponse();
+    const clerk = new FakeClerkVerifier("publisher@upperhandai.com");
+    const tokenStore = new InMemoryPublisherTokenStore();
+
+    await handleLoginCallback(req, res, {
+      clerk,
+      tokenStore,
+      tokenFactory: () => "tfai_pub_upperhand",
+    });
+
+    expect(res.statusCode).toBe(302);
+    expect(res.headers["Location"]).toContain("token=tfai_pub_upperhand");
+    await expect(
+      tokenStore.getByTokenHash(hashPublisherToken("tfai_pub_upperhand")),
+    ).resolves.toMatchObject({ publisherEmail: "publisher@upperhandai.com" });
+  });
+
   it("forwards Clerk handshake redirects during development auth sync", async () => {
     const req = createTestRequest("/login/callback?__clerk_db_jwt=dvb_test");
     const res = createTestResponse();

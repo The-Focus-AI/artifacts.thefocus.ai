@@ -57,7 +57,8 @@ Do not use Artifacts for server-side compute, general hosting accounts, or priva
 - Network access to `https://artifacts.thefocus.ai`
 - Node.js 22+ (via `npx`)
 - Auth: `THEFOCUS_ARTIFACTS_TOKEN=tfai_pub_...`, or `npx @the-focus-ai/artifacts login` when a human Publisher is present
-- Publisher Tokens are issued only to verified `@thefocus.ai` emails
+- Publisher Tokens are issued only to verified `@thefocus.ai` and
+  `@upperhandai.com` emails
 
 ## Auth
 

@@ -140,7 +140,22 @@ describe("authorization endpoint", () => {
     expect(outcome.kind).toBe("consent");
   });
 
-  it("refuses a non-thefocus.ai signed-in user", async () => {
+  it("issues a code to an approved @upperhandai.com Publisher", async () => {
+    const store = new InMemoryOAuthStore();
+    const clientId = await registeredClient(store);
+    const outcome = await handleAuthorize({
+      params: authorizeParams(clientId, pkce().challenge),
+      store,
+      publicBaseUrl,
+      publisherEmail: "publisher@upperhandai.com",
+      requestUrl: `${publicBaseUrl}/oauth/authorize`,
+      approved: true,
+    });
+
+    expect(outcome.kind).toBe("code-issued");
+  });
+
+  it("refuses a signed-in user from any other domain", async () => {
     const store = new InMemoryOAuthStore();
     const clientId = await registeredClient(store);
     const outcome = await handleAuthorize({

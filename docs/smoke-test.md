@@ -18,7 +18,7 @@ Prerequisites:
 
 - Vercel deployment has `DATABASE_URL`, `BLOB_READ_WRITE_TOKEN`, and Clerk login environment configured.
 - The Clerk redirect URL includes the deployment's `/login` URL.
-- You have access to a verified `@thefocus.ai` email.
+- You have access to a verified `@thefocus.ai` or `@upperhandai.com` email.
 
 ```bash
 BASE_URL=https://artifacts.thefocus.ai # or a Vercel Preview URL
